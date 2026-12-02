@@ -39,10 +39,7 @@ pub fn is_header(record: &StringRecord) -> bool {
 
 fn parse_amount(text: &str) -> Option<Amount> {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let plain = unsigned.chars().all(|c| c.is_ascii_digit() || c == '.')
-        && unsigned.matches('.').count() <= 1
-        && unsigned.chars().any(|c| c.is_ascii_digit());
-    if !plain {
+    if !unsigned.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return None;
     }
     Decimal::from_str_exact(text).ok().and_then(Amount::new)
@@ -161,6 +158,11 @@ mod tests {
     fn rejects_precision_beyond_decimal_instead_of_rounding() {
         assert!(parse_line(&["deposit", "1", "2", "1.000000000000000000000000000049"]).is_err());
         assert!(parse_line(&["deposit", "1", "2", "0.00000000000000000000000000001"]).is_err());
+    }
+
+    #[test]
+    fn rejects_two_decimal_points() {
+        assert!(parse_line(&["deposit", "1", "2", "1.2.3"]).is_err());
     }
 
     #[test]
