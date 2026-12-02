@@ -40,8 +40,18 @@ Design decisions and the transaction state machine are in [DESIGN.md](DESIGN.md)
 
 - **The input is streamed.** Records are read and applied one at a time, and nothing but the state below is kept in memory.
 - **Accounts:** at most 65,536, because client IDs are `u16`.
-- **Seen transaction IDs** go into a `HashSet<u32>`, about 6 bytes per ID with hash table overhead.
-- **Deposits** go into a `HashMap<u32, Deposit>` holding the client, amount and state, about 35 bytes per deposit. This is the dominant cost. With all 2³² IDs used, it comes to well over 100 GB.
+- **Seen transaction IDs** go into a `HashSet<u32>`, and **deposits** go into a `HashMap<u32, Deposit>` holding the client, amount and state. Together they are the dominant cost.
+
+### Measurements
+
+`scripts/bench.sh [rows]` generates a deterministic input with `examples/generate.rs` and times the release build with [hyperfine](https://github.com/sharkdp/hyperfine), which also reports peak memory. The generated mix is 60% deposits, 30% withdrawals and 10% disputes, resolves and chargebacks across 10,000 clients.
+
+| Rows | Input size | Wall time | Peak memory |
+|---|---|---|---|
+| 1,000,000 | 27 MB | 369 ms | 55 MiB |
+| 10,000,000 | 284 MB | 3.96 s | 406 MiB |
+
+These figures were measured on an Apple M3 Max. Throughput is about 2.5 million rows per second. Memory grows by roughly 40 bytes per row, so an input that uses all 2³² transaction IDs would need on the order of 170 GB.
 
 Possible improvements:
 
