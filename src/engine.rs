@@ -181,13 +181,24 @@ mod tests {
     }
 
     #[test]
-    fn deposit_that_would_round_is_an_overflow() {
-        let mut e = funded(MAX_BALANCE);
-        assert_eq!(
-            e.apply(deposit(1, 2, dec!(0.0001))),
-            Err(Overflow { tx: 2 })
-        );
-        assert_eq!(available(&e, 1), MAX_BALANCE);
+    fn deposit_credits_available() {
+        let mut e = funded(dec!(1.5));
+        e.apply(deposit(1, 2, dec!(2))).unwrap();
+        assert_eq!(available(&e, 1), dec!(3.5));
+    }
+
+    #[test]
+    fn withdrawal_debits_available() {
+        let mut e = funded(dec!(3));
+        e.apply(withdrawal(1, 2, dec!(1))).unwrap();
+        assert_eq!(available(&e, 1), dec!(2));
+    }
+
+    #[test]
+    fn withdrawal_beyond_available_is_refused() {
+        let mut e = funded(dec!(1.5));
+        e.apply(withdrawal(1, 2, dec!(2))).unwrap();
+        assert_eq!(available(&e, 1), dec!(1.5));
     }
 
     #[test]
@@ -199,33 +210,17 @@ mod tests {
     }
 
     #[test]
-    fn dispute_that_would_round_held_is_an_overflow() {
-        let mut e = funded(MAX_BALANCE);
-        e.apply(reference(1, 1, Op::Dispute)).unwrap();
-        e.apply(deposit(1, 3, dec!(0.0001))).unwrap();
-        assert_eq!(
-            e.apply(reference(1, 3, Op::Dispute)),
-            Err(Overflow { tx: 3 })
-        );
+    fn failed_withdrawal_creates_account() {
+        let mut e = Engine::default();
+        e.apply(withdrawal(3, 1, dec!(1))).unwrap();
+        assert_eq!(e.accounts()[&3], Account::default());
     }
 
     #[test]
-    fn total_that_would_round_is_none() {
-        let a = Account {
-            available: MAX_BALANCE,
-            held: dec!(0.0001),
-            locked: false,
-        };
-        assert_eq!(a.total(), None);
-    }
-
-    #[test]
-    fn dispute_from_other_client_leaves_both_accounts_unchanged() {
-        let mut e = funded(dec!(10));
-        e.apply(deposit(2, 2, dec!(1))).unwrap();
-        e.apply(reference(2, 1, Op::Dispute)).unwrap();
-        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
-        assert_eq!(account(&e, 2), (dec!(1), dec!(0), false));
+    fn duplicate_deposit_is_ignored() {
+        let mut e = funded(dec!(1));
+        e.apply(deposit(1, 1, dec!(5))).unwrap();
+        assert_eq!(available(&e, 1), dec!(1));
     }
 
     #[test]
@@ -234,6 +229,21 @@ mod tests {
         e.apply(deposit(1, 1, dec!(5))).unwrap();
         e.apply(reference(1, 1, Op::Dispute)).unwrap();
         assert_eq!(account(&e, 1), (dec!(0), dec!(1), false));
+    }
+
+    #[test]
+    fn failed_withdrawal_id_cannot_be_reused() {
+        let mut e = Engine::default();
+        e.apply(withdrawal(1, 7, dec!(999))).unwrap();
+        e.apply(deposit(1, 7, dec!(5))).unwrap();
+        assert_eq!(available(&e, 1), dec!(0));
+    }
+
+    #[test]
+    fn duplicate_does_not_create_account() {
+        let mut e = funded(dec!(1));
+        e.apply(deposit(2, 1, dec!(1))).unwrap();
+        assert!(!e.accounts().contains_key(&2));
     }
 
     #[test]
@@ -272,6 +282,15 @@ mod tests {
         e.apply(reference(2, 1, Op::Dispute)).unwrap();
         assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
         assert!(!e.accounts().contains_key(&2));
+    }
+
+    #[test]
+    fn dispute_from_other_client_leaves_both_accounts_unchanged() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(2, 2, dec!(1))).unwrap();
+        e.apply(reference(2, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+        assert_eq!(account(&e, 2), (dec!(1), dec!(0), false));
     }
 
     #[test]
@@ -384,64 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn deposit_credits_available() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(1.5))).unwrap();
-        e.apply(deposit(1, 2, dec!(2))).unwrap();
-        assert_eq!(available(&e, 1), dec!(3.5));
-    }
-
-    #[test]
-    fn withdrawal_debits_available() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(3))).unwrap();
-        e.apply(withdrawal(1, 2, dec!(1))).unwrap();
-        assert_eq!(available(&e, 1), dec!(2));
-    }
-
-    #[test]
-    fn withdrawal_beyond_available_is_refused() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(1.5))).unwrap();
-        e.apply(withdrawal(1, 2, dec!(2))).unwrap();
-        assert_eq!(available(&e, 1), dec!(1.5));
-    }
-
-    #[test]
-    fn duplicate_deposit_is_ignored() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(1))).unwrap();
-        e.apply(deposit(1, 1, dec!(5))).unwrap();
-        assert_eq!(available(&e, 1), dec!(1));
-    }
-
-    #[test]
-    fn failed_withdrawal_id_cannot_be_reused() {
-        let mut e = Engine::default();
-        e.apply(withdrawal(1, 7, dec!(999))).unwrap();
-        e.apply(deposit(1, 7, dec!(5))).unwrap();
-        assert_eq!(available(&e, 1), dec!(0));
-    }
-
-    #[test]
-    fn duplicate_does_not_create_account() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(1))).unwrap();
-        e.apply(deposit(2, 1, dec!(1))).unwrap();
-        assert!(!e.accounts().contains_key(&2));
-    }
-
-    #[test]
-    fn failed_withdrawal_creates_account() {
-        let mut e = Engine::default();
-        e.apply(withdrawal(3, 1, dec!(1))).unwrap();
-        assert_eq!(e.accounts()[&3], Account::default());
-    }
-
-    #[test]
     fn locked_account_refuses_withdrawal_but_records_id() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(10))).unwrap();
+        let mut e = funded(dec!(10));
         e.accounts.get_mut(&1).unwrap().locked = true;
         e.apply(withdrawal(1, 2, dec!(1))).unwrap();
         e.apply(deposit(1, 2, dec!(1))).unwrap();
@@ -450,11 +413,41 @@ mod tests {
 
     #[test]
     fn locked_account_accepts_deposit() {
-        let mut e = Engine::default();
-        e.apply(deposit(1, 1, dec!(10))).unwrap();
+        let mut e = funded(dec!(10));
         e.accounts.get_mut(&1).unwrap().locked = true;
         e.apply(deposit(1, 2, dec!(1))).unwrap();
         assert_eq!(available(&e, 1), dec!(11));
+    }
+
+    #[test]
+    fn deposit_that_would_round_is_an_overflow() {
+        let mut e = funded(MAX_BALANCE);
+        assert_eq!(
+            e.apply(deposit(1, 2, dec!(0.0001))),
+            Err(Overflow { tx: 2 })
+        );
+        assert_eq!(available(&e, 1), MAX_BALANCE);
+    }
+
+    #[test]
+    fn dispute_that_would_round_held_is_an_overflow() {
+        let mut e = funded(MAX_BALANCE);
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(deposit(1, 3, dec!(0.0001))).unwrap();
+        assert_eq!(
+            e.apply(reference(1, 3, Op::Dispute)),
+            Err(Overflow { tx: 3 })
+        );
+    }
+
+    #[test]
+    fn total_that_would_round_is_none() {
+        let a = Account {
+            available: MAX_BALANCE,
+            held: dec!(0.0001),
+            locked: false,
+        };
+        assert_eq!(a.total(), None);
     }
 
     #[test]

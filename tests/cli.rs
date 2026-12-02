@@ -76,6 +76,6 @@ fn unreadable_input_fails_without_output() {
 #[test]
 fn missing_argument_fails() {
     let output = run(&[]);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
 }
