@@ -37,6 +37,17 @@ pub fn is_header(record: &StringRecord) -> bool {
         .is_some_and(|f| f.eq_ignore_ascii_case("type"))
 }
 
+fn parse_amount(text: &str) -> Option<Amount> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let plain = unsigned.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && unsigned.matches('.').count() <= 1
+        && unsigned.chars().any(|c| c.is_ascii_digit());
+    if !plain {
+        return None;
+    }
+    Decimal::from_str_exact(text).ok().and_then(Amount::new)
+}
+
 pub fn parse(record: &StringRecord) -> Result<Row, String> {
     let field = |i: usize| record.get(i).unwrap_or("");
     let client = field(1)
@@ -45,13 +56,7 @@ pub fn parse(record: &StringRecord) -> Result<Row, String> {
     let tx = field(2)
         .parse()
         .map_err(|_| format!("invalid tx {:?}", field(2)))?;
-    let amount = || -> Result<Amount, String> {
-        field(3)
-            .parse()
-            .ok()
-            .and_then(Amount::new)
-            .ok_or_else(|| format!("invalid amount {:?}", field(3)))
-    };
+    let amount = || parse_amount(field(3)).ok_or_else(|| format!("invalid amount {:?}", field(3)));
     let op = match field(0).to_ascii_lowercase().as_str() {
         "deposit" => Op::Deposit(amount()?),
         "withdrawal" => Op::Withdrawal(amount()?),
@@ -140,6 +145,40 @@ mod tests {
     fn accepts_trailing_zeros_beyond_four_decimals() {
         let row = parse_line(&["deposit", "1", "2", "1.50000"]).unwrap();
         assert_eq!(row.op, Op::Deposit(amount(dec!(1.5))));
+    }
+
+    #[test]
+    fn rejects_scientific_notation() {
+        assert!(parse_line(&["deposit", "1", "2", "1e2"]).is_err());
+    }
+
+    #[test]
+    fn rejects_digit_separators() {
+        assert!(parse_line(&["deposit", "1", "2", "1_000"]).is_err());
+    }
+
+    #[test]
+    fn rejects_precision_beyond_decimal_instead_of_rounding() {
+        assert!(parse_line(&["deposit", "1", "2", "1.000000000000000000000000000049"]).is_err());
+        assert!(parse_line(&["deposit", "1", "2", "0.00000000000000000000000000001"]).is_err());
+    }
+
+    #[test]
+    fn rejects_amount_without_digits() {
+        assert!(parse_line(&["deposit", "1", "2", "."]).is_err());
+        assert!(parse_line(&["deposit", "1", "2", "-"]).is_err());
+    }
+
+    #[test]
+    fn accepts_leading_or_trailing_point() {
+        assert_eq!(
+            parse_line(&["deposit", "1", "2", ".5"]).unwrap().op,
+            Op::Deposit(amount(dec!(0.5)))
+        );
+        assert_eq!(
+            parse_line(&["deposit", "1", "2", "5."]).unwrap().op,
+            Op::Deposit(amount(dec!(5)))
+        );
     }
 
     #[test]

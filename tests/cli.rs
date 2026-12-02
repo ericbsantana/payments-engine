@@ -44,9 +44,32 @@ fn messy_input_without_header() {
 }
 
 #[test]
+fn header_is_consumed_silently() {
+    let output = run(&[sample("spec_example.csv")]);
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn reference_rows_without_amount_column() {
+    assert_sample("no_amount_column");
+}
+
+#[test]
 fn overflow_fails_without_output() {
     let output = run(&[sample("overflow.csv")]);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("overflow"));
+}
+
+#[test]
+fn unreadable_input_fails_without_output() {
+    let output = run(&[sample("")]);
+    assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
 }
 

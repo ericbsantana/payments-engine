@@ -3,6 +3,7 @@ mod input;
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::process::ExitCode;
 use std::{env, io};
 
 use engine::{Account, Engine};
@@ -34,7 +35,7 @@ fn write_accounts<W: io::Write>(
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn run() -> Result<(), Box<dyn Error>> {
     let path = env::args()
         .nth(1)
         .ok_or("usage: transactions <input.csv>")?;
@@ -47,6 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut engine = Engine::default();
     for (i, record) in rdr.records().enumerate() {
         let row = match record {
+            Err(e) if e.is_io_error() => return Err(e.into()),
             Ok(record) if i == 0 && input::is_header(&record) => continue,
             Ok(record) => input::parse(&record),
             Err(e) => Err(e.to_string()),
@@ -57,4 +59,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     write_accounts(engine.accounts(), io::stdout().lock())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

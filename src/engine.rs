@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, dec};
 
 use crate::input::{Amount, Op, Row};
 
@@ -27,8 +27,19 @@ pub struct Account {
 
 impl Account {
     pub fn total(&self) -> Option<Decimal> {
-        self.available.checked_add(self.held)
+        exact_add(self.available, self.held)
     }
+}
+
+// Decimal::MAX / 10^4: the largest magnitude Decimal holds exactly at four decimal places.
+const MAX_BALANCE: Decimal = dec!(7922816251426433759354395.0335);
+
+fn exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
+    a.checked_add(b).filter(|sum| sum.abs() <= MAX_BALANCE)
+}
+
+fn exact_sub(a: Decimal, b: Decimal) -> Option<Decimal> {
+    a.checked_sub(b).filter(|diff| diff.abs() <= MAX_BALANCE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +83,7 @@ impl Engine {
             return Ok(());
         }
         let account = self.accounts.entry(client).or_default();
-        account.available = account
-            .available
-            .checked_add(amount.value())
-            .ok_or(Overflow { tx })?;
+        account.available = exact_add(account.available, amount.value()).ok_or(Overflow { tx })?;
         self.deposits.insert(
             tx,
             Deposit {
@@ -93,10 +101,8 @@ impl Engine {
         }
         let account = self.accounts.entry(client).or_default();
         if !account.locked && account.available >= amount.value() {
-            account.available = account
-                .available
-                .checked_sub(amount.value())
-                .ok_or(Overflow { tx })?;
+            account.available =
+                exact_sub(account.available, amount.value()).ok_or(Overflow { tx })?;
         }
         Ok(())
     }
@@ -115,17 +121,17 @@ impl Engine {
         let overflow = Overflow { tx };
         deposit.state = match (op, deposit.state) {
             (Op::Dispute, DepositState::Processed) if !account.locked => {
-                account.available = account.available.checked_sub(amount).ok_or(overflow)?;
-                account.held = account.held.checked_add(amount).ok_or(overflow)?;
+                account.available = exact_sub(account.available, amount).ok_or(overflow)?;
+                account.held = exact_add(account.held, amount).ok_or(overflow)?;
                 DepositState::Disputed
             }
             (Op::Resolve, DepositState::Disputed) => {
-                account.held = account.held.checked_sub(amount).ok_or(overflow)?;
-                account.available = account.available.checked_add(amount).ok_or(overflow)?;
+                account.held = exact_sub(account.held, amount).ok_or(overflow)?;
+                account.available = exact_add(account.available, amount).ok_or(overflow)?;
                 DepositState::Resolved
             }
             (Op::Chargeback, DepositState::Disputed) => {
-                account.held = account.held.checked_sub(amount).ok_or(overflow)?;
+                account.held = exact_sub(account.held, amount).ok_or(overflow)?;
                 account.locked = true;
                 DepositState::ChargedBack
             }
@@ -138,7 +144,6 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
 
     fn deposit(client: u16, tx: u32, value: Decimal) -> Row {
         Row {
@@ -173,6 +178,62 @@ mod tests {
         let mut e = Engine::default();
         e.apply(deposit(1, 1, value)).unwrap();
         e
+    }
+
+    #[test]
+    fn deposit_that_would_round_is_an_overflow() {
+        let mut e = funded(MAX_BALANCE);
+        assert_eq!(
+            e.apply(deposit(1, 2, dec!(0.0001))),
+            Err(Overflow { tx: 2 })
+        );
+        assert_eq!(available(&e, 1), MAX_BALANCE);
+    }
+
+    #[test]
+    fn deposit_onto_zero_balance_with_fewer_decimals() {
+        let mut e = funded(dec!(125.5651));
+        e.apply(withdrawal(1, 2, dec!(125.5651))).unwrap();
+        e.apply(deposit(1, 3, dec!(910.59))).unwrap();
+        assert_eq!(available(&e, 1), dec!(910.59));
+    }
+
+    #[test]
+    fn dispute_that_would_round_held_is_an_overflow() {
+        let mut e = funded(MAX_BALANCE);
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(deposit(1, 3, dec!(0.0001))).unwrap();
+        assert_eq!(
+            e.apply(reference(1, 3, Op::Dispute)),
+            Err(Overflow { tx: 3 })
+        );
+    }
+
+    #[test]
+    fn total_that_would_round_is_none() {
+        let a = Account {
+            available: MAX_BALANCE,
+            held: dec!(0.0001),
+            locked: false,
+        };
+        assert_eq!(a.total(), None);
+    }
+
+    #[test]
+    fn dispute_from_other_client_leaves_both_accounts_unchanged() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(2, 2, dec!(1))).unwrap();
+        e.apply(reference(2, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+        assert_eq!(account(&e, 2), (dec!(1), dec!(0), false));
+    }
+
+    #[test]
+    fn duplicate_deposit_keeps_original_amount_for_disputes() {
+        let mut e = funded(dec!(1));
+        e.apply(deposit(1, 1, dec!(5))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(0), dec!(1), false));
     }
 
     #[test]
@@ -397,9 +458,11 @@ mod tests {
     }
 
     #[test]
-    fn deposit_overflow_is_an_error() {
+    fn deposit_above_max_balance_is_an_overflow() {
         let mut e = Engine::default();
-        e.apply(deposit(1, 1, Decimal::MAX)).unwrap();
-        assert_eq!(e.apply(deposit(1, 2, dec!(1))), Err(Overflow { tx: 2 }));
+        assert_eq!(
+            e.apply(deposit(1, 1, Decimal::MAX)),
+            Err(Overflow { tx: 1 })
+        );
     }
 }

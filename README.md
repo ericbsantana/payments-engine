@@ -31,10 +31,10 @@ Design decisions and the transaction state machine are in [DESIGN.md](DESIGN.md)
 ## Safety and error handling
 
 - There is no `unsafe` code and no `unwrap` outside tests.
-- Amounts use `rust_decimal`, never floats, and are never rounded.
+- Amounts use `rust_decimal`, never floats, and are never rounded. Amounts are parsed with `Decimal::from_str_exact` after a plain-decimal check, and every balance update is bounded to the range `Decimal` holds exactly at four decimal places.
 - **Malformed rows are skipped.** A row with a bad type, ID or amount is reported on stderr and processing continues.
 - **Ignored rows have no effect.** Duplicates, references to unknown transactions, client mismatches and invalid transitions change nothing.
-- **Overflow is fatal.** Balance arithmetic is checked. An overflow stops the run with a non-zero exit code before anything is written to stdout, so a partial or incorrect output is never produced.
+- **Overflow and read errors are fatal.** Balance arithmetic is checked. An overflow, or an I/O error while reading the input, stops the run with a non-zero exit code before anything is written to stdout, so a partial or incorrect output is never produced.
 
 ## Efficiency
 
