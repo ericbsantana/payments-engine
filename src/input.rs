@@ -143,6 +143,12 @@ mod tests {
     }
 
     #[test]
+    fn accepts_zero_amount() {
+        let row = parse_line(&["withdrawal", "1", "2", "0"]).unwrap();
+        assert_eq!(row.op, Op::Withdrawal(amount(dec!(0))));
+    }
+
+    #[test]
     fn negative_zero_is_zero() {
         let row = parse_line(&["deposit", "1", "2", "-0.0"]).unwrap();
         let Op::Deposit(a) = row.op else {

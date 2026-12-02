@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use rust_decimal::Decimal;
 
 use crate::input::{Amount, Op, Row};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overflow {
     pub tx: u32,
 }
@@ -31,10 +31,25 @@ impl Account {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DepositState {
+    Processed,
+    Disputed,
+    Resolved,
+    ChargedBack,
+}
+
+struct Deposit {
+    client: u16,
+    amount: Decimal,
+    state: DepositState,
+}
+
 #[derive(Default)]
 pub struct Engine {
     accounts: BTreeMap<u16, Account>,
     seen: HashSet<u32>,
+    deposits: HashMap<u32, Deposit>,
 }
 
 impl Engine {
@@ -46,7 +61,9 @@ impl Engine {
         match row.op {
             Op::Deposit(amount) => self.deposit(row.client, row.tx, amount),
             Op::Withdrawal(amount) => self.withdraw(row.client, row.tx, amount),
-            Op::Dispute | Op::Resolve | Op::Chargeback => Ok(()),
+            Op::Dispute | Op::Resolve | Op::Chargeback => {
+                self.transition(row.client, row.tx, row.op)
+            }
         }
     }
 
@@ -59,6 +76,14 @@ impl Engine {
             .available
             .checked_add(amount.value())
             .ok_or(Overflow { tx })?;
+        self.deposits.insert(
+            tx,
+            Deposit {
+                client,
+                amount: amount.value(),
+                state: DepositState::Processed,
+            },
+        );
         Ok(())
     }
 
@@ -73,6 +98,39 @@ impl Engine {
                 .checked_sub(amount.value())
                 .ok_or(Overflow { tx })?;
         }
+        Ok(())
+    }
+
+    fn transition(&mut self, client: u16, tx: u32, op: Op) -> Result<(), Overflow> {
+        let Some(deposit) = self.deposits.get_mut(&tx) else {
+            return Ok(());
+        };
+        if deposit.client != client {
+            return Ok(());
+        }
+        let Some(account) = self.accounts.get_mut(&client) else {
+            return Ok(());
+        };
+        let amount = deposit.amount;
+        let overflow = Overflow { tx };
+        deposit.state = match (op, deposit.state) {
+            (Op::Dispute, DepositState::Processed) if !account.locked => {
+                account.available = account.available.checked_sub(amount).ok_or(overflow)?;
+                account.held = account.held.checked_add(amount).ok_or(overflow)?;
+                DepositState::Disputed
+            }
+            (Op::Resolve, DepositState::Disputed) => {
+                account.held = account.held.checked_sub(amount).ok_or(overflow)?;
+                account.available = account.available.checked_add(amount).ok_or(overflow)?;
+                DepositState::Resolved
+            }
+            (Op::Chargeback, DepositState::Disputed) => {
+                account.held = account.held.checked_sub(amount).ok_or(overflow)?;
+                account.locked = true;
+                DepositState::ChargedBack
+            }
+            _ => return Ok(()),
+        };
         Ok(())
     }
 }
@@ -100,6 +158,168 @@ mod tests {
 
     fn available(e: &Engine, client: u16) -> Decimal {
         e.accounts()[&client].available
+    }
+
+    fn reference(client: u16, tx: u32, op: Op) -> Row {
+        Row { client, tx, op }
+    }
+
+    fn account(e: &Engine, client: u16) -> (Decimal, Decimal, bool) {
+        let a = &e.accounts()[&client];
+        (a.available, a.held, a.locked)
+    }
+
+    fn funded(value: Decimal) -> Engine {
+        let mut e = Engine::default();
+        e.apply(deposit(1, 1, value)).unwrap();
+        e
+    }
+
+    #[test]
+    fn dispute_moves_funds_to_held() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(0), dec!(10), false));
+    }
+
+    #[test]
+    fn resolve_releases_held_funds() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Resolve)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn dispute_of_unknown_tx_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 99, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn dispute_of_withdrawal_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(withdrawal(1, 2, dec!(4))).unwrap();
+        e.apply(reference(1, 2, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(6), dec!(0), false));
+    }
+
+    #[test]
+    fn dispute_from_other_client_is_ignored_and_creates_no_account() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(2, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+        assert!(!e.accounts().contains_key(&2));
+    }
+
+    #[test]
+    fn second_dispute_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(0), dec!(10), false));
+    }
+
+    #[test]
+    fn resolve_without_dispute_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Resolve)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn dispute_after_resolve_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Resolve)).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn dispute_of_spent_deposit_makes_available_negative() {
+        let mut e = funded(dec!(10));
+        e.apply(withdrawal(1, 2, dec!(10))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(-10), dec!(10), false));
+        assert_eq!(e.accounts()[&1].total(), Some(dec!(0)));
+    }
+
+    #[test]
+    fn negative_available_blocks_withdrawals() {
+        let mut e = funded(dec!(10));
+        e.apply(withdrawal(1, 2, dec!(10))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(withdrawal(1, 3, dec!(0))).unwrap();
+        assert_eq!(available(&e, 1), dec!(-10));
+    }
+
+    #[test]
+    fn chargeback_removes_held_funds_and_locks() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(1, 2, dec!(5))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(5), dec!(0), true));
+    }
+
+    #[test]
+    fn chargeback_without_dispute_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn chargeback_after_resolve_is_ignored() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Resolve)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(10), dec!(0), false));
+    }
+
+    #[test]
+    fn locked_account_refuses_new_disputes() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(1, 2, dec!(5))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        e.apply(reference(1, 2, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(5), dec!(0), true));
+    }
+
+    #[test]
+    fn deposit_after_lock_cannot_be_disputed() {
+        let mut e = funded(dec!(10));
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        e.apply(deposit(1, 2, dec!(3))).unwrap();
+        e.apply(reference(1, 2, Op::Dispute)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(3), dec!(0), true));
+    }
+
+    #[test]
+    fn open_dispute_can_still_resolve_after_lock() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(1, 2, dec!(5))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 2, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        e.apply(reference(1, 2, Op::Resolve)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(5), dec!(0), true));
+    }
+
+    #[test]
+    fn open_dispute_can_still_charge_back_after_lock() {
+        let mut e = funded(dec!(10));
+        e.apply(deposit(1, 2, dec!(5))).unwrap();
+        e.apply(reference(1, 1, Op::Dispute)).unwrap();
+        e.apply(reference(1, 2, Op::Dispute)).unwrap();
+        e.apply(reference(1, 1, Op::Chargeback)).unwrap();
+        e.apply(reference(1, 2, Op::Chargeback)).unwrap();
+        assert_eq!(account(&e, 1), (dec!(0), dec!(0), true));
     }
 
     #[test]
