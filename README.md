@@ -6,6 +6,12 @@ A toy payments engine. It reads a CSV of transactions, applies deposits, withdra
 cargo run -- transactions.csv > accounts.csv
 ```
 
+Tests run with [cargo-nextest](https://nexte.st):
+
+```
+cargo nextest run
+```
+
 Design decisions and the transaction state machine are in [DESIGN.md](DESIGN.md).
 
 ## Scaling
