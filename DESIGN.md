@@ -44,6 +44,7 @@ Parsing produces an `Amount`, a type that can only hold a valid value, so the en
 - An amount is an optional sign, digits and at most one decimal point. Scientific notation (`1e2`), digit separators (`1_000`) and values with more digits than `Decimal` can hold exactly are rejected, not converted or rounded.
 - Negative amounts are rejected, and the sign isn't flipped. `-0` counts as zero.
 - Zero is accepted. A deposit or withdrawal of `0` goes through and leaves every balance unchanged.
+- Balances are written without trailing zeros, so `1.0` prints as `1` and `0.0000` as `0`. Arithmetic keeps the larger scale of its operands, and without this the same value could print differently depending on how it was reached.
 - More than four decimal places is rejected, but trailing zeros don't count, so `1.50000` is read as `1.5`. I reject instead of rounding because rounding at ingestion would let the ledger drift away from the partner's records.
 
 ## Errors

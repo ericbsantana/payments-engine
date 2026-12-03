@@ -18,9 +18,9 @@ fn write_accounts<W: io::Write>(
             let total = a.total().ok_or("total balance overflow")?;
             Ok([
                 client.to_string(),
-                a.available.to_string(),
-                a.held.to_string(),
-                total.to_string(),
+                a.available.normalize().to_string(),
+                a.held.normalize().to_string(),
+                total.normalize().to_string(),
                 a.locked.to_string(),
             ])
         })
