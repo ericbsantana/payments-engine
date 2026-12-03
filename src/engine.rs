@@ -82,6 +82,9 @@ impl Engine {
             return Ok(());
         }
         let account = self.accounts.entry(client).or_default();
+        if account.locked {
+            return Ok(());
+        }
         account.available = exact_add(account.available, amount.value()).ok_or(Overflow { tx })?;
         self.deposits.insert(
             tx,
@@ -371,13 +374,13 @@ mod tests {
     }
 
     #[test]
-    fn deposit_after_lock_cannot_be_disputed() {
+    fn deposit_refused_by_lock_cannot_be_disputed() {
         let mut e = funded(dec!(10));
         e.apply(reference(1, 1, Op::Dispute)).unwrap();
         e.apply(reference(1, 1, Op::Chargeback)).unwrap();
         e.apply(deposit(1, 2, dec!(3))).unwrap();
         e.apply(reference(1, 2, Op::Dispute)).unwrap();
-        assert_eq!(account(&e, 1), (dec!(3), dec!(0), true));
+        assert_eq!(account(&e, 1), (dec!(0), dec!(0), true));
     }
 
     #[test]
@@ -407,16 +410,19 @@ mod tests {
         let mut e = funded(dec!(10));
         e.accounts.get_mut(&1).unwrap().locked = true;
         e.apply(withdrawal(1, 2, dec!(1))).unwrap();
-        e.apply(deposit(1, 2, dec!(1))).unwrap();
+        e.apply(deposit(2, 2, dec!(1))).unwrap();
         assert_eq!(available(&e, 1), dec!(10));
+        assert!(!e.accounts().contains_key(&2));
     }
 
     #[test]
-    fn locked_account_accepts_deposit() {
+    fn locked_account_refuses_deposit_but_records_id() {
         let mut e = funded(dec!(10));
         e.accounts.get_mut(&1).unwrap().locked = true;
         e.apply(deposit(1, 2, dec!(1))).unwrap();
-        assert_eq!(available(&e, 1), dec!(11));
+        e.apply(deposit(2, 2, dec!(1))).unwrap();
+        assert_eq!(available(&e, 1), dec!(10));
+        assert!(!e.accounts().contains_key(&2));
     }
 
     #[test]

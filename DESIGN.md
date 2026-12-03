@@ -27,13 +27,14 @@ stateDiagram-v2
 
 ## Accounts and transaction IDs
 
-- Only deposits and withdrawals create accounts. A deposit or withdrawal for an unknown client creates the account even if the row is then rejected. Dispute, resolve and chargeback rows never do, because they have to reference an existing transaction.
-- A chargeback locks the account. A locked account rejects withdrawals and new disputes. Deposits are still accepted, but since they can't be disputed, they're final. Disputes opened before the lock can still be resolved or charged back.
+- Only deposits and withdrawals create accounts. A withdrawal for an unknown client creates the account with zero balances, even when it's refused for insufficient funds. A row that fails to parse or reuses a transaction ID creates nothing. Dispute, resolve and chargeback rows never create accounts, because they have to reference an existing transaction.
+- A chargeback locks the account, and a locked account is frozen: deposits, withdrawals and new disputes are all refused. The specification says the account should be immediately frozen, and accepting deposits would take in funds that could never be disputed. Refused rows still record their transaction ID, so a later row reusing it is a duplicate.
+- Disputes opened before the lock can still be resolved or charged back, so held funds don't stay stuck.
 - A deposit or withdrawal that reuses an existing transaction ID is dropped, the same way a reference to an unknown transaction is.
 
 ## Input format
 
-- Columns are read by position as `type, client, tx, amount`. The header is optional: if the first row's `type` field is literally `type`, that row is skipped.
+- Columns are read by position as `type, client, tx, amount`. The header is optional: if the first row's `type` field is `type`, ignoring case, that row is skipped.
 - Transaction types are case-insensitive, so `Deposit` and `DEPOSIT` both read as `deposit`.
 - A client outside `u16` or a tx outside `u32` (negative values included) fails to parse, and the row is skipped as malformed.
 
