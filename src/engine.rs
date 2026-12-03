@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::input::{Amount, Op, Row};
 
@@ -31,8 +31,7 @@ impl Account {
     }
 }
 
-// Decimal::MAX / 10^4: the largest magnitude Decimal holds exactly at four decimal places.
-const MAX_BALANCE: Decimal = dec!(7922816251426433759354395.0335);
+const MAX_BALANCE: Decimal = Decimal::from_parts(u32::MAX, u32::MAX, u32::MAX, false, 4);
 
 fn exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
     a.checked_add(b).filter(|sum| sum.abs() <= MAX_BALANCE)
@@ -144,6 +143,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     fn deposit(client: u16, tx: u32, value: Decimal) -> Row {
         Row {
