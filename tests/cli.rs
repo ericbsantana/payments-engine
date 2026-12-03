@@ -59,6 +59,36 @@ fn reference_rows_without_amount_column() {
 }
 
 #[test]
+fn invalid_dispute_transitions_are_ignored() {
+    assert_sample("dispute_edge_cases");
+}
+
+#[test]
+fn only_deposits_and_withdrawals_create_accounts() {
+    assert_sample("account_creation");
+}
+
+#[test]
+fn locked_account_settles_open_disputes_and_refuses_new_ones() {
+    assert_sample("locked_account");
+}
+
+#[test]
+fn four_decimal_amounts_stay_exact() {
+    assert_sample("precision");
+}
+
+#[test]
+fn header_only_input_prints_header_only() {
+    assert_sample("header_only");
+}
+
+#[test]
+fn crlf_line_endings() {
+    assert_sample("crlf");
+}
+
+#[test]
 fn overflow_fails_without_output() {
     let output = run(&[sample("overflow.csv")]);
     assert_eq!(output.status.code(), Some(1));
